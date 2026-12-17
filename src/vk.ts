@@ -69,7 +69,7 @@ async function withRetry<T>(label: string, fn: () => Promise<T>, attempts = 4): 
 }
 
 // Отправка с fallback: если VK не принимает reply_to (невалидный/устаревший
-// conversation_message_id), повторяем без привязки к сообщению — ответ не теряется.
+// message.id), повторяем без привязки к сообщению — ответ не теряется.
 async function sendSafe(peerId: number, build: (replyTo?: number) => Record<string, any>, replyTo?: number) {
 	try {
 		return await vk.api.messages.send({ peer_id: peerId, random_id: Date.now(), ...build(replyTo) });
@@ -155,13 +155,59 @@ async function execute(reaction: Reaction, peerId: number, replyTo?: number): Pr
 
 // ── обработка входящих ───────────────────────────────────────────────────────
 
+// VK-чаты, которые обслуживает этот бот. Список peer_id через запятую в VK_PEERS;
+// пусто = обрабатываем все (старое поведение). Нужно, чтобы RoninBot не отвечал
+// в чате OpenClaw (2000000002) на свои же триггеры.
+function isAllowedPeer(peerId: number | string): boolean {
+	const raw = (process.env.VK_PEERS || '').trim();
+	if (!raw) {
+		return true;
+	}
+	return raw.split(',').map((s) => s.trim()).includes(String(peerId));
+}
+
+// Кто «свой» в VK. В Telegram это process.env.ME (там один user id), а в VK
+// user id другой, поэтому отдельная переменная VK_ME (список через запятую).
+// Если VK_ME не задан — оставляем прежнее сравнение с ME, чтобы не потерять владельца
+// в тех конфигах, где id совпадают.
+function vkIsMe(fromId: number | string): boolean {
+	const raw = (process.env.VK_ME || '').trim();
+	const ids = raw ? raw.split(',').map((s) => s.trim()).filter(Boolean) : [String(process.env.ME || '')];
+	return ids.includes(String(fromId));
+}
+
 export async function processVKMessage(message: any): Promise<void> {
 	if (!message || message.out) {
 		return; // исходящие (наши) не обрабатываем
 	}
 	const peerId = Number(message.peer_id);
+	if (!isAllowedPeer(peerId)) {
+		console.log(`[vk] peer=${peerId} не наш чат (VK_PEERS), пропускаю`);
+		return;
+	}
 	const fromId = message.from_id;
-	const replyTo = message.conversation_message_id;
+	// VK API (v5.199) в reply_to ждёт глобальный id сообщения. В callback-событии
+	// message.id часто приходит как 0 (is_unavailable:true), а conversation_message_id
+	// для reply_to не подходит («cannot reply this message»). Тогда достаём глобальный
+	// id методом getByConversationMessageId. Fallback — conversation_message_id.
+	let replyTo: number | undefined = Number(message.id) > 0 ? Number(message.id) : undefined;
+	if (!replyTo && message.conversation_message_id) {
+		try {
+			const res = await vk.api.messages.getByConversationMessageId({
+				peer_id: peerId,
+				conversation_message_ids: Number(message.conversation_message_id),
+			});
+			const item = firstOf(res?.items);
+			if (item && Number(item.id) > 0) {
+				replyTo = Number(item.id);
+			}
+		} catch (error) {
+			console.error(`[vk] getByConversationMessageId не удалось: ${(error as Error)?.message || error}`);
+		}
+	}
+	if (!replyTo) {
+		replyTo = message.conversation_message_id;
+	}
 	const text = message.text || message.caption || '';
 
 	const mention = new RegExp(`\\[club${process.env.VK_GROUP}\\|`, 'i').test(text)
@@ -169,7 +215,10 @@ export async function processVKMessage(message: any): Promise<void> {
 
 	const info: ReactionInfo = analyze(text, {
 		mention,
-		me: String(fromId) === process.env.ME,
+		// ME — это Telegram user id; для VK свой id задаётся отдельно в VK_ME
+		// (список через запятую на случай нескольких аккаунтов). Если VK_ME не задан —
+		// подставляем legacy-поведение (сравнение с ME), чтобы старые конфиги не сломались.
+		me: vkIsMe(fromId),
 		now: new Date(Number(message.date || 0) * 1000 || Date.now()),
 	});
 

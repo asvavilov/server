@@ -2,6 +2,7 @@
 // с Telegram, поэтому бот в VK отвечает ровно так же, как в Telegram.
 import { VK } from 'vk-io';
 import { Reaction, ReactionVariants, ReactionInfo, analyze, pickReaction } from './reactions';
+import { askModel, stripMention } from './llm';
 import { boobs, borisich, butts, giphy, oboobs, obutts, oleg, nooleg, skipFriday } from './variants';
 
 const variants: ReactionVariants = { skipFriday, boobs, butts, oleg, nooleg, borisich };
@@ -229,6 +230,16 @@ export async function processVKMessage(message: any): Promise<void> {
 	console.log(`[vk] реакция: ${reaction.t}`);
 
 	try {
+		// Упоминание бота владельцем — отвечает локальная модель; всем остальным —
+		// прежняя заглушка из pickReaction. Если модель не ответила — откат на заглушку.
+		if (info.mention && info.me) {
+			const answer = await askModel(stripMention(text));
+			if (answer) {
+				await sendText(peerId, answer, replyTo);
+				return;
+			}
+			console.log('[vk] модель не ответила, отправляю заглушку');
+		}
 		await execute(reaction, peerId, replyTo);
 	} catch (error) {
 		console.error('[vk] ошибка реакции:', error);

@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import readline from 'node:readline';
 import https from 'node:https';
 import { saveHistory, saveSent, cleanupHistory } from './history';
+import { askModel, stripMention } from './llm';
 
 dotenv.config();
 
@@ -213,6 +214,21 @@ function processing(message: any) {
 	//console.log(`processing...\n${message.text}`);
 	console.log(util.inspect(info, { showHidden: true, depth: null }));
 
+	// Упоминание бота владельцем — отвечает локальная модель; всем остальным —
+	// прежняя заглушка из pickReaction. Ответ модели идёт фоном (вебхук уже отвечен).
+	if (info.mention && info.me) {
+		void (async () => {
+			const answer = await askModel(stripMention(message.text || message.caption || ''));
+			if (answer) {
+				sendMessage(message, answer);
+				return;
+			}
+			console.log('[tg] модель не ответила, отправляю заглушку');
+			executeTelegram(pickReaction(info, isUncen(message), telegramVariants), message);
+		})();
+		return;
+	}
+
 	const reaction = pickReaction(info, isUncen(message), telegramVariants);
 	executeTelegram(reaction, message);
 }
@@ -254,7 +270,8 @@ const options = {
 };
 const server = https.createServer(options, app);
 
-server.listen(port, () => {
+// Только loopback: в host-network контейнере 0.0.0.0 выставил бы 9443 наружу.
+server.listen(Number(port), '127.0.0.1', () => {
 	console.log(`[server]: Server is running at http://localhost:${port}`);
 
 	// история сообщений: чистка при старте и раз в сутки

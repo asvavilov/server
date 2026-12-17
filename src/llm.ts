@@ -4,7 +4,7 @@
 import * as fs from 'node:fs';
 
 const OLLAMA_URL = (process.env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'qwen2.5:3b';
+const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'qwen3.5:4b-q4_K_M';
 const PROMPT_FILE = process.env.PROMPT_FILE || '/app/prompts/system.md';
 const NUM_PREDICT = Number(process.env.OLLAMA_NUM_PREDICT || 80);
 const TIMEOUT_MS = Number(process.env.OLLAMA_TIMEOUT_MS || 25000);
@@ -36,11 +36,15 @@ export async function askModel(question: string): Promise<string | null> {
 			{ role: 'user', content: q },
 		],
 		stream: false,
+		// qwen3.5 умеет «думать»: при think=true в ответе будет блок размышлений,
+		// а нам нужен только короткий ответ в чат. Держим выключенным.
+		think: false,
 		keep_alive: -1,
 		options: {
 			num_predict: NUM_PREDICT,
-			num_ctx: 2048,
+			num_ctx: 4096,
 			temperature: 0.7,
+			top_p: 0.8,
 		},
 	};
 	try {
